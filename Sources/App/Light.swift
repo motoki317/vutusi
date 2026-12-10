@@ -7,6 +7,7 @@ struct Light: Equatable {
     static let pitchRange: ClosedRange<Float> = -30...90
     static let intensityRange: ClosedRange<Float> = 0...2
     static let ambientRange: ClosedRange<Float> = 0...1
+    static let occlusionRange: ClosedRange<Float> = 0...1
     static let shadowRange: ClosedRange<Float> = 0...1
 
     var azimuth: Float = -55
@@ -15,6 +16,8 @@ struct Light: Equatable {
     var intensity: Float = 1
     var ambient: Float = 0
     var shadows: Float = 0.5
+
+    var occlusion: Float = 0
 
     var castsShadows: Bool { shadows > 0 && intensity > 0 }
 
@@ -36,6 +39,7 @@ struct Light: Equatable {
         if let v = defaults.object(forKey: "lightIntensity") as? Float { light.intensity = v }
         if let v = defaults.object(forKey: "lightAmbient") as? Float { light.ambient = v }
         if let v = defaults.object(forKey: "lightShadows") as? Float, shadowRange.contains(v) { light.shadows = v }
+        if let v = defaults.object(forKey: "ambientOcclusion") as? Float, occlusionRange.contains(v) { light.occlusion = v }
         return light
     }
 
@@ -44,6 +48,7 @@ struct Light: Equatable {
         defaults.set(elevation, forKey: "lightElevation")
         defaults.set(color, forKey: "lightColor")
         defaults.set(intensity, forKey: "lightIntensity")
+        defaults.set(occlusion, forKey: "ambientOcclusion")
         defaults.set(shadows, forKey: "lightShadows")
         defaults.set(ambient, forKey: "lightAmbient")
     }

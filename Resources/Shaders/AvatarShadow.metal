@@ -97,3 +97,15 @@ kernel void packRow(texture2d<float, access::read> source [[texture(0)]], textur
                     constant uint &row [[buffer(0)]], uint i [[thread_position_in_grid]]) {
     header.write(half4(source.read(uint2(i, 0))), uint2(i, row));
 }
+
+inline void cameraZ(realitykit::surface_parameters p) {
+    float z = abs((p.uniforms().world_to_view() * float4(p.geometry().world_position(), 1)).z);
+    float f = fract(z) * 256;
+    p.surface().set_base_color(half3(0));
+    p.surface().set_emissive_color(half3(floor(z) / 128, floor(f) / 256, fract(f)));
+    p.surface().set_opacity(1);
+}
+[[visible]] void cameraDepth(realitykit::surface_parameters p) { cameraZ(p); }
+[[visible]] void cameraCutoutDepth(realitykit::surface_parameters p) { depthAlpha<true>(p); cameraZ(p); }
+[[visible]] void cameraStandardDepth(realitykit::surface_parameters p) { standardAlpha(p); cameraZ(p); }
+[[visible]] void omitDepth(realitykit::surface_parameters p) { discard_fragment(); }

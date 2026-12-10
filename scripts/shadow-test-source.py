@@ -20,3 +20,4 @@ def expand(path):
 
 
 print(expand(root / 'Resources/Shaders/AvatarShadow.metal'))
+print(expand(root / 'Resources/Shaders/AvatarOcclusion.metal'))

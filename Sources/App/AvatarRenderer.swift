@@ -38,18 +38,23 @@ final class AvatarRenderer {
     /// The background image scaled to the frame, copied into each frame before the model.
     private var backgroundTexture: MTLTexture?
 
-    private var frameGeneration = 0
-    private let shadows: AvatarShadowPass
+    private let frameGeneration = OSAllocatedUnfairLock(initialState: 0)
+    private(set) var occlusion: AvatarOcclusion?
+    private var shaderLibrary: MTLLibrary?
+    private let shadows = AvatarShadowPass()
+    private var failedOcclusion: Float?
 
     private var appliedLight: Light?
     var light = Light() {
         didSet {
+            if oldValue.occlusion != light.occlusion { failedOcclusion = nil }
+            if light.occlusion == 0 { occlusion = nil }
             if oldValue.castsShadows && !light.castsShadows { resetShadows() }
         }
     }
 
     private func resetShadows() {
-        frameGeneration += 1
+        frameGeneration.withLock { $0 += 1 }
         shadows.reset()
     }
 
@@ -69,7 +74,7 @@ final class AvatarRenderer {
         guard let device = MTLCreateSystemDefaultDevice(), let commandQueue = device.makeCommandQueue(), let pool else {
             throw CocoaError(.featureUnsupported)
         }
-        shadows = AvatarShadowPass(library: shadowLibrary)
+        shaderLibrary = shadowLibrary
         self.onFrame = onFrame
         self.device = device
         self.commandQueue = commandQueue
@@ -92,7 +97,7 @@ final class AvatarRenderer {
     private var loadGeneration = 0
 
     func load(_ url: URL) async throws {
-        frameGeneration += 1
+        frameGeneration.withLock { $0 += 1 }
         loadGeneration += 1
         let generation = loadGeneration
         // Off the main actor: reading and rewriting a large model would stall the frames.
@@ -111,6 +116,8 @@ final class AvatarRenderer {
         shade(model)
         model.update(deltaTime: 0)
 
+        occlusion = nil
+        failedOcclusion = nil
         resetShadows()
         if let old = self.model { renderer.entities.remove(old) }
         renderer.entities.append(model)
@@ -127,6 +134,8 @@ final class AvatarRenderer {
 
     func unload() {
         loadGeneration += 1
+        occlusion = nil
+        failedOcclusion = nil
         resetShadows()
         if let model { renderer.entities.remove(model) }
         model = nil
@@ -256,51 +265,87 @@ final class AvatarRenderer {
         frameInFlight = true
         let result = unrenderedResult
         unrenderedResult = nil
-        // Handed to the completion handler and not touched here afterwards.
+        let epoch = frameGeneration
+        let generation = epoch.withLock { $0 }
         nonisolated(unsafe) let frame = pixelBuffer
-        func drawCamera() {
-            do {
-                // A background picker edit during the sun pass can change which image the camera draws over.
-                if let backgroundTexture {
-                    guard let commands = commandQueue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder()
-                    else { throw CocoaError(.featureUnsupported) }
-                    blit.copy(from: backgroundTexture, to: texture)
-                    blit.endEncoding()
-                    commands.commit()
-                    commands.waitUntilCompleted()
-                    if let error = commands.error { throw error }
-                }
-                let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
-                try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { [onFrame, weak self] _ in
-                    onFrame(frame)
-                    Task { @MainActor in
-                        self?.frameInFlight = false
-                        if let result { self?.stats.recordLatency(pageMs: result.pageMs, app: .now - result.arrived) }
-                    }
-                })
-            } catch {
+        @Sendable func finish(_ error: Error?) {
+            let current = epoch.withLock { $0 == generation }
+            if current, error == nil { onFrame(frame) }
+            Task { @MainActor in
                 frameInFlight = false
-                logger.error("render failed: \(error.localizedDescription, privacy: .public)")
+                guard epoch.withLock({ $0 == generation }) else { return }
+                if let error {
+                    occlusion = nil
+                    failedOcclusion = frameLight.occlusion
+                    logger.error("occlusion composite failed: \(error.localizedDescription, privacy: .public)")
+                } else if let result { stats.recordLatency(pageMs: result.pageMs, app: .now - result.arrived) }
             }
         }
-        guard let model, frameLight.castsShadows else { drawCamera(); return }
-        let generation = frameGeneration
+        func drawCamera(_ pass: AvatarOcclusion?) throws {
+            nonisolated(unsafe) let composite: MTLCommandBuffer?
+            do { composite = try pass?.commands(for: texture, strength: frameLight.occlusion) }
+            catch {
+                occlusion = nil
+                failedOcclusion = frameLight.occlusion
+                logger.error("drawing without occlusion: \(error.localizedDescription, privacy: .public)")
+                composite = nil
+            }
+            composite?.addCompletedHandler { finish($0.error) }
+            let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
+            try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { _ in
+                if let composite { composite.commit() }
+                else { finish(nil) }
+            })
+        }
+        if backgroundTexture == nil, model == nil || (!frameLight.castsShadows && frameLight.occlusion == 0) {
+            do { try drawCamera(nil) } catch { frameInFlight = false; logger.error("render failed: \(error.localizedDescription, privacy: .public)") }
+            return
+        }
         Task { @MainActor in
             @MainActor func validate() throws {
-                guard generation == frameGeneration else { throw CancellationError() }
+                guard epoch.withLock({ $0 == generation }) else { throw CancellationError() }
+            }
+            @MainActor func library() throws -> MTLLibrary {
+                if let shaderLibrary { return shaderLibrary }
+                let library = try device.makeDefaultLibrary(bundle: Bundle(for: AvatarShadows.self))
+                shaderLibrary = library
+                return library
             }
             do {
                 try validate()
-                try await shadows.draw(model: model, renderer: renderer, light: frameLight, queue: commandQueue,
-                    library: device.makeDefaultLibrary(bundle: Bundle(for: AvatarShadows.self)), validate: validate)
-            } catch {
-                if generation == frameGeneration {
-                    frameGeneration += 1
-                    logger.error("drawing without shadows: \(error.localizedDescription, privacy: .public)")
+                if let model, frameLight.castsShadows {
+                    do { try await shadows.draw(model: model, renderer: renderer, light: frameLight, queue: commandQueue,
+                        library: library(), validate: validate) }
+                    catch { try validate(); logger.error("drawing without shadows: \(error.localizedDescription, privacy: .public)") }
+                    try validate()
                 }
+                var pass: AvatarOcclusion?
+                if let model, frameLight.occlusion > 0, light.occlusion > 0, failedOcclusion != frameLight.occlusion {
+                    do {
+                        pass = try occlusion ?? AvatarOcclusion(model: model, queue: commandQueue, library: library(), width: width, height: height)
+                        occlusion = pass
+                        try await pass?.drawDepth(renderer)
+                    } catch {
+                        try validate()
+                        pass = nil
+                        occlusion = nil
+                        failedOcclusion = frameLight.occlusion
+                        logger.error("drawing without occlusion: \(error.localizedDescription, privacy: .public)")
+                    }
+                    try validate()
+                }
+                if let backgroundTexture {
+                    guard let commands = commandQueue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder() else { throw CocoaError(.featureUnsupported) }
+                    blit.copy(from: backgroundTexture, to: texture)
+                    blit.endEncoding()
+                    try await commands.complete()
+                    try validate()
+                }
+                try drawCamera(pass)
+            } catch {
+                frameInFlight = false
+                if !(error is CancellationError) { logger.error("render failed: \(error.localizedDescription, privacy: .public)") }
             }
-            guard generation == frameGeneration else { frameInFlight = false; return }
-            drawCamera()
         }
     }
 }

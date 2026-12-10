@@ -8,10 +8,6 @@ import VRMRealityKit
 final class AvatarShadowPass {
     private enum State { case idle, active(AvatarShadows), unavailable(Float) }
     private var state = State.idle
-    private var library: MTLLibrary?
-
-    init(library: MTLLibrary? = nil) { self.library = library }
-
     var headerHeight: Int? {
         guard case .active(let pass) = state else { return nil }
         return pass.headerHeight
@@ -29,9 +25,7 @@ final class AvatarShadowPass {
             switch state {
             case .unavailable(let strength) where strength == light.shadows: return
             case .idle, .unavailable:
-                let library = try self.library ?? loadLibrary()
-                self.library = library
-                state = try AvatarShadows(model: model, queue: queue, library: library).map(State.active) ?? .unavailable(light.shadows)
+                state = try AvatarShadows(model: model, queue: queue, library: loadLibrary()).map(State.active) ?? .unavailable(light.shadows)
             case .active: break
             }
             if case .active(let pass) = state { try await pass.render(model: model, renderer: renderer, light: light, validate: validate) }

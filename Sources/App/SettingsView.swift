@@ -147,6 +147,7 @@ struct SettingsView: View {
                 Slider(value: $avatar.light.intensity, in: Light.intensityRange, step: 0.05) { Text("Light") }
                 Slider(value: $avatar.light.ambient, in: Light.ambientRange, step: 0.05) { Text("Ambient") }
                 Slider(value: $avatar.light.shadows, in: Light.shadowRange, step: 0.05) { Text("Shadows") }
+                Slider(value: $avatar.light.occlusion, in: Light.occlusionRange, step: 0.05) { Text("Ambient occlusion") }
                 ColorPicker("Color", selection: color($avatar.light.color), supportsOpacity: false)
                 Text("Models made with unlit materials ignore the light.")
                     .font(.caption)

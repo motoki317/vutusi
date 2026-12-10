@@ -23,10 +23,16 @@ import Testing
     #expect(stored.shadows == 0.5)
     defaults.set(10, forKey: "lightShadows")
     #expect(Light.load(defaults).shadows == 0.5)
+    #expect(stored.occlusion == 0)
+    defaults.set(-1, forKey: "ambientOcclusion")
+    #expect(Light.load(defaults).occlusion == 0)
+    stored.occlusion = 0.65
     stored.shadows = 0
     stored.ambient = 0.5
     stored.save(defaults)
     #expect(Light.load(defaults) == stored)
+    Light().save(defaults)
+    #expect(Light.load(defaults).occlusion == 0)
 }
 
 @Test func sunTintDoesNotTintAmbient() {

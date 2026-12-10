@@ -76,6 +76,7 @@ targets:
       - Tests
       - Resources/Shaders
       - Sources/App/AvatarRenderer.swift
+      - Sources/App/AvatarOcclusion.swift
       - Sources/App/AvatarShadows.swift
       - Sources/App/CameraFrameFormat.swift
       - Sources/App/Light.swift
