@@ -1,0 +1,51 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install esbuild
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=$(npm pack --silent @esbuild/linux-x64@0.27.2)
+          echo "4ac0a36a8573ef6b612263661e7c77343a38789485344e1875cf33a498292310  $archive" | sha256sum --check
+          tar xf "$archive" package/bin/esbuild
+          echo "$RUNNER_TEMP/package/bin" >> "$GITHUB_PATH"
+
+      - name: Test tracking solvers
+        run: scripts/test-web.sh
+
+  swift:
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Test Swift logic
+        run: |
+          xcodegen generate
+          xcodebuild test -scheme VutusiTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
