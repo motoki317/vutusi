@@ -48,23 +48,22 @@ inline void writeLightDepth(realitykit::surface_parameters params) {
     params.surface().set_opacity(1);
 }
 
-// Standard glTF slots can cast onto MToon; their camera colors are not encoded depths.
-[[visible]] void standardCaster(realitykit::surface_parameters params) {
+inline void standardAlpha(realitykit::surface_parameters params) {
     float4 alpha = params.uniforms().custom_parameter();
     if (alpha.x > 0) {
         constexpr sampler linear(filter::linear, address::repeat);
         half opacity = params.textures().base_color().sample(linear, mtoonTextureUV(params.geometry().uv0())).a;
         if (opacity * alpha.y < alpha.x) discard_fragment();
     }
+}
+
+[[visible]] void standardCaster(realitykit::surface_parameters params) {
+    standardAlpha(params);
     writeLightDepth(params);
 }
 
 template <bool Cutout, bool Blend = false>
-inline void shadowSurfaceImpl(realitykit::surface_parameters params) {
-    if (params.uniforms().view_to_projection()[3][3] < 0.5) {
-        mtoonSurfaceImpl<Cutout>(params);
-        return;
-    }
+inline void depthAlpha(realitykit::surface_parameters params) {
     half4 flags = atlasParameter(params, mtoonRowExtraFlags);
     if (Cutout || Blend) {
         half4 transform = atlasParameter(params, mtoonRowUvTransform);
@@ -78,6 +77,15 @@ inline void shadowSurfaceImpl(realitykit::surface_parameters params) {
             atlasParameter(params, mtoonRowBaseColor), flags, atlasParameter(params, mtoonRowShadeParams));
         if (Blend && opacity < 0.5) discard_fragment();
     }
+}
+
+template <bool Cutout, bool Blend = false>
+inline void shadowSurfaceImpl(realitykit::surface_parameters params) {
+    if (params.uniforms().view_to_projection()[3][3] < 0.5) {
+        mtoonSurfaceImpl<Cutout>(params);
+        return;
+    }
+    depthAlpha<Cutout, Blend>(params);
     writeLightDepth(params);
 }
 
