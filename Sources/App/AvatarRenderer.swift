@@ -32,20 +32,31 @@ final class AvatarRenderer {
     /// The newest tracking result not yet rendered: when it arrived, and the page's latency.
     private var unrenderedResult: (arrived: ContinuousClock.Instant, pageMs: Double)?
     private var timer: Timer?
-    private var frameInFlight = false
+    private(set) var frameInFlight = false
     private let onFrame: @Sendable (CVPixelBuffer) -> Void
     private let commandQueue: MTLCommandQueue
     /// The background image scaled to the frame, copied into each frame before the model.
     private var backgroundTexture: MTLTexture?
 
+    private var frameGeneration = 0
+    private let shadows: AvatarShadowPass
+
+    private var appliedLight: Light?
     var light = Light() {
-        didSet { if let model { shade(model) } }
+        didSet {
+            if oldValue.castsShadows && !light.castsShadows { resetShadows() }
+        }
+    }
+
+    private func resetShadows() {
+        frameGeneration += 1
+        shadows.reset()
     }
 
     private let width = Int(CameraIdentifiers.width)
     private let height = Int(CameraIdentifiers.height)
 
-    init(onFrame: @escaping @Sendable (CVPixelBuffer) -> Void) throws {
+    init(shadowLibrary: MTLLibrary? = nil, onFrame: @escaping @Sendable (CVPixelBuffer) -> Void) throws {
         let attributes: NSDictionary = [
             kCVPixelBufferWidthKey: Int(CameraIdentifiers.width),
             kCVPixelBufferHeightKey: Int(CameraIdentifiers.height),
@@ -58,6 +69,7 @@ final class AvatarRenderer {
         guard let device = MTLCreateSystemDefaultDevice(), let commandQueue = device.makeCommandQueue(), let pool else {
             throw CocoaError(.featureUnsupported)
         }
+        shadows = AvatarShadowPass(library: shadowLibrary)
         self.onFrame = onFrame
         self.device = device
         self.commandQueue = commandQueue
@@ -80,6 +92,7 @@ final class AvatarRenderer {
     private var loadGeneration = 0
 
     func load(_ url: URL) async throws {
+        frameGeneration += 1
         loadGeneration += 1
         let generation = loadGeneration
         // Off the main actor: reading and rewriting a large model would stall the frames.
@@ -89,10 +102,16 @@ final class AvatarRenderer {
             outputColorSpace: .sRGB, compensatesToneMapping: false
         ).loadEntity()
         guard generation == loadGeneration else { return }
+        install(model)
+        logger.info("loaded \(url.lastPathComponent, privacy: .public)")
+    }
+
+    func install(_ model: VRMEntity) {
         model.isAutomaticUpdateEnabled = false
         shade(model)
         model.update(deltaTime: 0)
 
+        resetShadows()
         if let old = self.model { renderer.entities.remove(old) }
         renderer.entities.append(model)
         self.model = model
@@ -104,11 +123,11 @@ final class AvatarRenderer {
             settingsDirty = true
             onEngineState?(nil, writer.capabilitySummary)
         } catch { stopTracking(error) }
-        logger.info("loaded \(url.lastPathComponent, privacy: .public)")
     }
 
     func unload() {
         loadGeneration += 1
+        resetShadows()
         if let model { renderer.entities.remove(model) }
         model = nil
         writer = nil
@@ -206,9 +225,10 @@ final class AvatarRenderer {
         model.setMToonLightDirection(light.direction(front: model.frontDirection))
         model.setMToonLightColor(light.directColor)
         model.setMToonAmbientColor(light.ambientColor)
+        appliedLight = light
     }
 
-    private func renderFrame(deltaTime: TimeInterval) {
+    func renderFrame(deltaTime: TimeInterval) {
         guard !frameInFlight else { return }
         var pixelBuffer: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer) == kCVReturnSuccess,
@@ -218,15 +238,6 @@ final class AvatarRenderer {
         descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0) else { return }
-        if let backgroundTexture, let commands = commandQueue.makeCommandBuffer(),
-           let blit = commands.makeBlitCommandEncoder() {
-            blit.copy(from: backgroundTexture, to: texture)
-            blit.endEncoding()
-            commands.commit()
-            // RealityKit renders on its own queue; a 1280x720 copy is well under a millisecond.
-            commands.waitUntilCompleted()
-        }
-
         let now = TrackingEnvelope.now
         let dt = drawClock.advance(to: now, initial: deltaTime)
         if let writer {
@@ -238,24 +249,58 @@ final class AvatarRenderer {
             } catch { stopTracking(error) }
         }
         onTrackingDraw?(writer?.engine, now)
+        // Parameter rows are copied asynchronously. Keep one light for the sun and camera passes of this frame.
+        let frameLight = light
+        if let model, appliedLight != frameLight { shade(model) }
         model?.update(deltaTime: dt)
         frameInFlight = true
         let result = unrenderedResult
         unrenderedResult = nil
         // Handed to the completion handler and not touched here afterwards.
         nonisolated(unsafe) let frame = pixelBuffer
-        do {
-            let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
-            try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { [onFrame, weak self] _ in
-                onFrame(frame)
-                Task { @MainActor in
-                    self?.frameInFlight = false
-                    if let result { self?.stats.recordLatency(pageMs: result.pageMs, app: .now - result.arrived) }
+        func drawCamera() {
+            do {
+                // A background picker edit during the sun pass can change which image the camera draws over.
+                if let backgroundTexture {
+                    guard let commands = commandQueue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder()
+                    else { throw CocoaError(.featureUnsupported) }
+                    blit.copy(from: backgroundTexture, to: texture)
+                    blit.endEncoding()
+                    commands.commit()
+                    commands.waitUntilCompleted()
+                    if let error = commands.error { throw error }
                 }
-            })
-        } catch {
-            frameInFlight = false
-            logger.error("render failed: \(error.localizedDescription, privacy: .public)")
+                let output = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: texture))
+                try renderer.updateAndRender(deltaTime: dt, cameraOutput: output, onComplete: { [onFrame, weak self] _ in
+                    onFrame(frame)
+                    Task { @MainActor in
+                        self?.frameInFlight = false
+                        if let result { self?.stats.recordLatency(pageMs: result.pageMs, app: .now - result.arrived) }
+                    }
+                })
+            } catch {
+                frameInFlight = false
+                logger.error("render failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        guard let model, frameLight.castsShadows else { drawCamera(); return }
+        let generation = frameGeneration
+        Task { @MainActor in
+            @MainActor func validate() throws {
+                guard generation == frameGeneration else { throw CancellationError() }
+            }
+            do {
+                try validate()
+                try await shadows.draw(model: model, renderer: renderer, light: frameLight, queue: commandQueue,
+                    library: device.makeDefaultLibrary(bundle: Bundle(for: AvatarShadows.self)), validate: validate)
+            } catch {
+                if generation == frameGeneration {
+                    frameGeneration += 1
+                    logger.error("drawing without shadows: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            guard generation == frameGeneration else { frameInFlight = false; return }
+            drawCamera()
         }
     }
 }

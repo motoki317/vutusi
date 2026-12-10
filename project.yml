@@ -9,6 +9,7 @@ settings:
     DEVELOPMENT_TEAM: 8QD5Y2QV2Q
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
+    MTL_HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/VRMKit"
     SWIFT_VERSION: "6.0"
     # The app's version in a build given none; scripts/dev.sh passes "dev" and CI the
     # release tag (scripts/release.sh). The Camera Extension's is fixed in its Info.plist.
@@ -27,6 +28,7 @@ targets:
     platform: macOS
     sources:
       - Sources/App
+      - Resources/Shaders
       - Sources/Shared
       # Made with Icon Composer; edit it there.
       - Resources/App/AppIcon.icon
@@ -72,6 +74,9 @@ targets:
     platform: macOS
     sources:
       - Tests
+      - Resources/Shaders
+      - Sources/App/AvatarRenderer.swift
+      - Sources/App/AvatarShadows.swift
       - Sources/App/CameraFrameFormat.swift
       - Sources/App/Light.swift
       - Sources/App/EmissiveStrength.swift

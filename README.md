@@ -42,7 +42,7 @@ The full path avoids zsh's own `log` command.
 
 Requirements:
 
-- Xcode 27 or later (VRMKit does not compile with Xcode 26)
+- Xcode 27 or later (VRMKit does not compile with Xcode 26), with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (falls back to `nix shell nixpkgs#xcodegen` when not on `PATH`)
 - [esbuild](https://esbuild.github.io/) (same fallback, `nixpkgs#esbuild`)
 - An App Store Connect API key with the Admin role, set in `.envrc` (copy `.envrc.sample`)

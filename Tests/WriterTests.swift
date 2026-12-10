@@ -3,7 +3,7 @@ import Testing
 import VRMRealityKit
 import simd
 
-private func modelData(v1: Bool) throws -> Data {
+func modelData(v1: Bool) throws -> Data {
     let names =
         ["hips", "spine", "head"]
         + ["left", "right"].flatMap { side in
