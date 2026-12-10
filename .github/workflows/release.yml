@@ -59,7 +59,9 @@ jobs:
           echo "Release version: ${VERSION}"
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_27.2.app
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       # The scripts fall back to nix for these, which the runner does not have.
       - name: Install build tools

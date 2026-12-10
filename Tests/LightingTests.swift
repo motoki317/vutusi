@@ -20,6 +20,10 @@ import Testing
     defaults.set(0.75, forKey: "lightIntensity")
     var stored = Light(azimuth: 15, elevation: 25, color: [0.5, 1, 0.25], intensity: 0.75)
     #expect(Light.load(defaults) == stored)
+    #expect(stored.shadows == 0.5)
+    defaults.set(10, forKey: "lightShadows")
+    #expect(Light.load(defaults).shadows == 0.5)
+    stored.shadows = 0
     stored.ambient = 0.5
     stored.save(defaults)
     #expect(Light.load(defaults) == stored)
